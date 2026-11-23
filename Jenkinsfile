@@ -2,8 +2,8 @@ pipeline {
     agent { label 'rootless-docker' }
 
     environment {
-        CLIENT_IMAGE = "user84/video-portal-client"
-        SERVER_IMAGE = "user84/video-portal-server"
+        CLIENT_IMAGE = "nisuliweerasinghe/video-portal-client"
+        SERVER_IMAGE = "nisuliweerasinghe/video-portal-server"
     }
 
     stages {
