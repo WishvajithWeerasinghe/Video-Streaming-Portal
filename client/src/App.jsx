@@ -128,9 +128,9 @@ function Browse({ open, go, user, token, playlists, onPlaylistSaved }) {
       <section className="hero">
         <span className="badge">Your all-in-one streaming portal</span>
         <h1>
-          Every movie &amp; series you want,
+          Where Every Scroll Tells a Story. 
           <br />
-          <span className="grad">streaming in seconds.</span>
+          <span className="grad">Scroll. Watch. Repeat.</span>
         </h1>
         <p className="hero-sub">Browse by genre, search by title, actor or plot, and pick up where you left off on any device.</p>
         <div className="hero-cta">
