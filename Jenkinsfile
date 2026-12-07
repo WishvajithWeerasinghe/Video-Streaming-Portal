@@ -1,3 +1,4 @@
+
 pipeline {
     agent { label 'rootless-docker' }
 
@@ -11,14 +12,23 @@ pipeline {
             defaultValue: false,
             description: 'Upload Terraform files to Azure'
         )
+
+        booleanParam(
+            name: 'APPLY_TERRAFORM',
+            defaultValue: false,
+            description: 'Apply Terraform infrastructure changes'
+        )
     }
 
     environment {
         CLIENT_IMAGE = "nisuliweerasinghe/video-portal-client"
         SERVER_IMAGE = "nisuliweerasinghe/video-portal-server"
+        VM_IP = "20.2.32.5"
+        VM_USER = "azureuser"
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
@@ -121,11 +131,194 @@ pipeline {
                 }
             }
         }
+
+        stage('Terraform Plan') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'AZURE_CLIENT_ID',
+                        variable: 'ARM_CLIENT_ID'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_CLIENT_SECRET',
+                        variable: 'ARM_CLIENT_SECRET'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_TENANT_ID',
+                        variable: 'ARM_TENANT_ID'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_SUBSCRIPTION_ID',
+                        variable: 'ARM_SUBSCRIPTION_ID'
+                    ),
+                    string(
+                        credentialsId: 'TF_SSH_PUBLIC_KEY',
+                        variable: 'TF_VAR_ssh_public_key'
+                    ),
+                    string(
+                        credentialsId: 'TF_SSH_SOURCE_IP',
+                        variable: 'TF_VAR_ssh_source_ip'
+                    )
+                ]) {
+                    dir('terraform') {
+                        sh '''
+                            set -eu
+                            set +x
+
+                            export TF_IN_AUTOMATION=true
+                            export ARM_USE_CLI=false
+                            export ARM_USE_AZUREAD=true
+
+                            export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
+                            export TF_VAR_image_tag="$BUILD_NUMBER"
+
+                            echo "Initializing Terraform..."
+
+                            terraform init \
+                                -input=false \
+                                -reconfigure \
+                                -backend-config="use_cli=false"
+
+                            echo "Validating Terraform configuration..."
+
+                            terraform validate
+
+                            echo "Creating Terraform plan..."
+
+                            terraform plan \
+                                -input=false \
+                                -out=deployment.tfplan
+
+                            echo "Terraform planning completed!"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Terraform Approval') {
+            when {
+                expression {
+                    return params.APPLY_TERRAFORM
+                }
+            }
+
+            steps {
+                timeout(time: 15, unit: 'MINUTES') {
+                    input message: 'Review Terraform plan. Approve infrastructure changes?',
+                          ok: 'Apply Terraform'
+                }
+            }
+        }
+
+        stage('Terraform Apply') {
+            when {
+                expression {
+                    return params.APPLY_TERRAFORM
+                }
+            }
+
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'AZURE_CLIENT_ID',
+                        variable: 'ARM_CLIENT_ID'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_CLIENT_SECRET',
+                        variable: 'ARM_CLIENT_SECRET'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_TENANT_ID',
+                        variable: 'ARM_TENANT_ID'
+                    ),
+                    string(
+                        credentialsId: 'AZURE_SUBSCRIPTION_ID',
+                        variable: 'ARM_SUBSCRIPTION_ID'
+                    )
+                ]) {
+                    dir('terraform') {
+                        sh '''
+                            set -eu
+                            set +x
+
+                            export TF_IN_AUTOMATION=true
+                            export ARM_USE_CLI=false
+                            export ARM_USE_AZUREAD=true
+
+                            echo "Applying Terraform configuration..."
+
+                            terraform apply \
+                                -input=false \
+                                deployment.tfplan
+
+                            echo "Terraform apply completed!"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Deploy to Azure VM') {
+            steps {
+                sshagent(credentials: ['AZURE_VM_SSH']) {
+                    sh '''
+                        set -eu
+
+                        echo "Deploying build $BUILD_NUMBER..."
+
+                        ssh \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=yes \
+                            -o ConnectTimeout=20 \
+                            "$VM_USER@$VM_IP" \
+                            "bash ~/video-portal/deploy.sh $BUILD_NUMBER"
+
+                        echo "Application deployment completed!"
+                    '''
+                }
+            }
+        }
+
+        stage('Health Check') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Checking deployed application..."
+
+                    curl \
+                        --fail \
+                        --silent \
+                        --show-error \
+                        --retry 5 \
+                        --retry-delay 5 \
+                        --max-time 15 \
+                        "http://$VM_IP/" \
+                        > /dev/null
+
+                    echo "Application health check passed!"
+                    echo "Website: http://$VM_IP"
+                    echo "Deployed version: $BUILD_NUMBER"
+                '''
+            }
+        }
     }
 
     post {
         always {
             sh 'docker logout || true'
+            sh 'rm -f terraform/deployment.tfplan'
+        }
+
+        success {
+            echo 'CI/CD pipeline completed successfully!'
+            echo "Application URL: http://${VM_IP}"
+            echo "Deployed build: ${BUILD_NUMBER}"
+        }
+
+        failure {
+            echo 'CI/CD pipeline failed. Check the console output.'
         }
     }
 }
