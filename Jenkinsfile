@@ -261,17 +261,70 @@ pipeline {
 
         stage('Deploy to Azure VM') {
             steps {
-                sshagent(credentials: ['AZURE_VM_SSH']) {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'AZURE_VM_SSH',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER',
+                        passphraseVariable: 'SSH_PASSPHRASE'
+                    )
+                ]) {
                     sh '''
                         set -eu
 
-                        echo "Deploying build $BUILD_NUMBER..."
+                        echo "Preparing SSH authentication..."
 
-                        ssh \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=yes \
-                            -o ConnectTimeout=20 \
-                            "$VM_USER@$VM_IP" \
+                        command -v ssh-agent
+                        command -v ssh-add
+                        command -v ssh
+                        command -v scp
+
+                        ASKPASS_FILE=$(mktemp)
+
+                        cat > "$ASKPASS_FILE" <<'EOF'
+#!/bin/sh
+printf '%s\\n' "$SSH_PASSPHRASE"
+EOF
+
+                        chmod 700 "$ASKPASS_FILE"
+
+                        export SSH_ASKPASS="$ASKPASS_FILE"
+                        export SSH_ASKPASS_REQUIRE=force
+                        export DISPLAY=:0
+
+                        eval "$(ssh-agent -s)"
+
+                        cleanup() {
+                            ssh-agent -k >/dev/null 2>&1 || true
+                            rm -f "$ASKPASS_FILE"
+                        }
+
+                        trap cleanup EXIT
+
+                        echo "Loading SSH private key..."
+
+                        ssh-add "$SSH_KEY" </dev/null
+
+                        SSH_OPTIONS="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20"
+
+                        echo "Copying deploy.sh to Azure VM..."
+
+                        scp $SSH_OPTIONS \
+                            deploy.sh \
+                            "$SSH_USER@$VM_IP:/tmp/deploy-$BUILD_NUMBER.sh"
+
+                        echo "Installing deployment script..."
+
+                        ssh $SSH_OPTIONS \
+                            "$SSH_USER@$VM_IP" \
+                            "mkdir -p ~/video-portal &&
+                             install -m 700 /tmp/deploy-$BUILD_NUMBER.sh ~/video-portal/deploy.sh &&
+                             rm -f /tmp/deploy-$BUILD_NUMBER.sh"
+
+                        echo "Executing deployment script..."
+
+                        ssh $SSH_OPTIONS \
+                            "$SSH_USER@$VM_IP" \
                             "bash ~/video-portal/deploy.sh $BUILD_NUMBER"
 
                         echo "Application deployment completed!"
