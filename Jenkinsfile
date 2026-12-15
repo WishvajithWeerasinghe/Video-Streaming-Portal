@@ -335,6 +335,66 @@ EOF
             }
         }
 
+
+        stage('Authorize New SSH Key') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'AZURE_VM_SSH',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER',
+                        passphraseVariable: 'SSH_PASSPHRASE'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+
+                        echo "Preparing SSH authentication..."
+
+                        ASKPASS_FILE=$(mktemp)
+                        cat > "$ASKPASS_FILE" <<'EOF'
+#!/bin/sh
+printf '%s\\n' "$SSH_PASSPHRASE"
+EOF
+                        chmod 700 "$ASKPASS_FILE"
+
+                        export SSH_ASKPASS="$ASKPASS_FILE"
+                        export SSH_ASKPASS_REQUIRE=force
+                        export DISPLAY=:0
+
+                        eval "$(ssh-agent -s)"
+                        cleanup() {
+                            ssh-agent -k >/dev/null 2>&1 || true
+                            rm -f "$ASKPASS_FILE"
+                        }
+                        trap cleanup EXIT
+
+                        ssh-add "$SSH_KEY" </dev/null
+
+                        SSH_OPTIONS="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20"
+                        PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDDJkj4hHYsBFwPMY89yhudoSyxn5D5ZwHZoiOVRRWcT azureuser-video-portal'
+
+                        echo "Adding the new public key to Azure VM..."
+                        printf '%s\\n' "$PUBLIC_KEY" |
+                            ssh $SSH_OPTIONS "$SSH_USER@$VM_IP" '
+                                set -eu
+                                umask 077
+                                mkdir -p "$HOME/.ssh"
+                                touch "$HOME/.ssh/authorized_keys"
+                                IFS= read -r key
+                                if ! grep -qxF "$key" "$HOME/.ssh/authorized_keys"; then
+                                    printf "%s\\n" "$key" >> "$HOME/.ssh/authorized_keys"
+                                fi
+                                chmod 700 "$HOME/.ssh"
+                                chmod 600 "$HOME/.ssh/authorized_keys"
+                            '
+
+                        echo "New SSH public key authorized successfully."
+                    '''
+                }
+            }
+        }
+
         stage('Health Check') {
             steps {
                 withCredentials([
