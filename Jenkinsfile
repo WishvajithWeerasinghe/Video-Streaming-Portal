@@ -50,7 +50,9 @@ pipeline {
                     passwordVariable: 'DOCKER_PASS'
                 )]) {
                     sh '''
+                        set -eu
                         set +x
+
                         printf '%s' "$DOCKER_PASS" |
                             docker login -u "$DOCKER_USER" --password-stdin
                     '''
@@ -335,25 +337,83 @@ EOF
 
         stage('Health Check') {
             steps {
-                sh '''
-                    set -eu
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'AZURE_VM_SSH',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER',
+                        passphraseVariable: 'SSH_PASSPHRASE'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
 
-                    echo "Checking deployed application..."
+                        echo "Preparing SSH authentication..."
 
-                    curl \
-                        --fail \
-                        --silent \
-                        --show-error \
-                        --retry 5 \
-                        --retry-delay 5 \
-                        --max-time 15 \
-                        "http://$VM_IP/" \
-                        > /dev/null
+                        ASKPASS_FILE=$(mktemp)
 
-                    echo "Application health check passed!"
-                    echo "Website: http://$VM_IP"
-                    echo "Deployed version: $BUILD_NUMBER"
-                '''
+                        cat > "$ASKPASS_FILE" <<'EOF'
+#!/bin/sh
+printf '%s\\n' "$SSH_PASSPHRASE"
+EOF
+
+                        chmod 700 "$ASKPASS_FILE"
+
+                        export SSH_ASKPASS="$ASKPASS_FILE"
+                        export SSH_ASKPASS_REQUIRE=force
+                        export DISPLAY=:0
+
+                        eval "$(ssh-agent -s)"
+
+                        cleanup() {
+                            ssh-agent -k >/dev/null 2>&1 || true
+                            rm -f "$ASKPASS_FILE"
+                        }
+
+                        trap cleanup EXIT
+
+                        ssh-add "$SSH_KEY" </dev/null
+
+                        SSH_OPTIONS="-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20"
+
+                        echo "Checking API and MongoDB connection..."
+
+                        ssh $SSH_OPTIONS \
+                            "$SSH_USER@$VM_IP" \
+                            "cd ~/video-portal &&
+                             sudo docker compose exec -T api node -e '
+                               fetch(\"http://127.0.0.1:4000/health\")
+                                 .then(async r => {
+                                   const body = await r.json();
+                                   console.log(body);
+                                   if (!r.ok || body.status !== \"ok\") process.exit(1);
+                                 })
+                                 .catch(err => {
+                                   console.error(err);
+                                   process.exit(1);
+                                 });
+                             ' &&
+                             echo 'API health check passed!' &&
+                             curl --fail --silent --show-error http://localhost/ >/dev/null &&
+                             echo 'Frontend health check passed!'"
+
+                        echo "Checking public website..."
+
+                        curl \
+                            --fail \
+                            --silent \
+                            --show-error \
+                            --retry 5 \
+                            --retry-delay 5 \
+                            --max-time 15 \
+                            "http://$VM_IP/" \
+                            > /dev/null
+
+                        echo "All health checks passed!"
+                        echo "Website: http://$VM_IP"
+                        echo "Deployed version: $BUILD_NUMBER"
+                    '''
+                }
             }
         }
     }
