@@ -378,24 +378,35 @@ EOF
 
                         echo "Checking API and MongoDB connection..."
 
-                        ssh $SSH_OPTIONS \
-                            "$SSH_USER@$VM_IP" \
-                            "cd ~/video-portal &&
-                             sudo docker compose exec -T api node -e '
-                               fetch(\"http://127.0.0.1:4000/health\")
-                                 .then(async r => {
-                                   const body = await r.json();
-                                   console.log(body);
-                                   if (!r.ok || body.status !== \"ok\") process.exit(1);
-                                 })
-                                 .catch(err => {
-                                   console.error(err);
-                                   process.exit(1);
-                                 });
-                             ' &&
-                             echo 'API health check passed!' &&
-                             curl --fail --silent --show-error http://localhost/ >/dev/null &&
-                             echo 'Frontend health check passed!'"
+                        ssh $SSH_OPTIONS "$SSH_USER@$VM_IP" 'bash -s' <<'REMOTE'
+set -eu
+
+cd ~/video-portal
+
+echo "Checking API and MongoDB connection..."
+
+sudo docker compose exec -T api node -e '
+fetch("http://127.0.0.1:4000/health")
+    .then(async (r) => {
+        const body = await r.json();
+        console.log(body);
+
+        if (!r.ok || body.status !== "ok") {
+            process.exit(1);
+        }
+    })
+    .catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+'
+
+echo "API health check passed!"
+
+curl --fail --silent --show-error http://localhost/ >/dev/null
+
+echo "Frontend health check passed!"
+REMOTE
 
                         echo "Checking public website..."
 
