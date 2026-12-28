@@ -23,7 +23,24 @@ const titleFields = (body) => Object.fromEntries(
   ['name', 'type', 'genres', 'cast', 'description', 'releaseYear', 'posterUrl', 'streamUrl', 'minPlan']
     .filter((key) => Object.hasOwn(body, key)).map((key) => [key, body[key]]),
 );
-const playlistTitles = 'name releaseYear genres posterUrl';
+// When no poster is given and the stream is a YouTube link, use its thumbnail as the cover.
+const youtubeId = (value) => {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+    let id;
+    if (host === 'youtu.be') id = url.pathname.split('/').filter(Boolean)[0];
+    else if (['youtube.com', 'youtube-nocookie.com'].includes(host)) {
+      id = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/)?.[1];
+    }
+    return /^[\w-]{11}$/.test(id || '') ? id : null;
+  } catch { return null; }
+};
+const withAutoPoster = (fields) => {
+  const id = !fields.posterUrl && typeof fields.streamUrl === 'string' ? youtubeId(fields.streamUrl.trim()) : null;
+  return id ? { ...fields, posterUrl: `https://img.youtube.com/vi/${id}/hqdefault.jpg` } : fields;
+};
+const playlistTitles ='name releaseYear genres posterUrl';
 const r = Router();
 
 // ---- auth ----
@@ -86,10 +103,10 @@ r.get('/titles/:id/stream', authed, wrap(async (req, res) => {
   res.json({ url: viewedTitle.streamUrl, resume: w?.progressSeconds || 0 });
 }));
 
-r.post('/titles', authed, admin, wrap(async (req, res) => res.status(201).json(await Title.create(titleFields(req.body)))));
+r.post('/titles', authed, admin, wrap(async (req, res) => res.status(201).json(await Title.create(withAutoPoster(titleFields(req.body))))));
 r.put('/titles/:id', authed, admin, wrap(async (req, res) =>
   {
-    const title = await Title.findByIdAndUpdate(req.params.id, { $set: titleFields(req.body) }, { new: true, runValidators: true });
+    const title = await Title.findByIdAndUpdate(req.params.id, { $set: withAutoPoster(titleFields(req.body)) }, { new: true, runValidators: true });
     return title ? res.json(title) : res.status(404).json({ error: 'Title not found' });
   }));
 
